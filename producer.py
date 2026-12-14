@@ -95,30 +95,43 @@ def run_file(args, sim):
 
 
 def run_kafka(args, sim):
-    try:
-        from kafka import KafkaProducer
-    except ImportError:
-        sys.exit("Installez kafka-python : python -m pip install kafka-python")
-    prod = KafkaProducer(
-        bootstrap_servers=args.bootstrap,
-        key_serializer=lambda k: k.encode(),
-        value_serializer=lambda v: json.dumps(v).encode(),
-    )
-    print(f"Envoi vers {args.bootstrap} topic '{args.topic}' à {args.rate} évt/s (Ctrl+C pour arrêter)")
+    prod = None
+    if not args.dry_run:
+        try:
+            from kafka import KafkaProducer
+        except ImportError:
+            sys.exit("Installez kafka-python : python -m pip install kafka-python")
+        prod = KafkaProducer(
+            bootstrap_servers=args.bootstrap,
+            key_serializer=lambda k: k.encode(),
+            value_serializer=lambda v: json.dumps(v).encode(),
+        )
+    print(f"Envoi vers {args.bootstrap} topic '{args.topic}' a {args.rate} evt/s, "
+          f"vitesse de l'horloge x{args.speed} (Ctrl+C pour arreter)")
     n, delay = 0, 1.0 / args.rate
+    t0 = datetime.now(timezone.utc)
+    m0 = time.monotonic()
     try:
         while True:
-            ev = sim.next_event(datetime.now(timezone.utc))
-            prod.send(args.topic, key=ev["order_id"], value=ev)
+            # horloge des evenements : temps reel (speed=1) ou acceleree (tests)
+            now = t0 + timedelta(seconds=(time.monotonic() - m0) * args.speed)
+            ev = sim.next_event(now)
+            if prod is not None:
+                prod.send(args.topic, key=ev["order_id"], value=ev)
+            else:
+                print(json.dumps(ev))
             n += 1
             if n % 100 == 0:
-                print(f"{n} événements envoyés", flush=True)
+                print(f"{n} evenements envoyes", flush=True)
+            if args.max and n >= args.max:
+                break
             time.sleep(delay)
     except KeyboardInterrupt:
         pass
     finally:
-        prod.flush()
-        print(f"Arrêt. Total envoyé : {n}")
+        if prod is not None:
+            prod.flush()
+        print(f"Arret. Total envoye : {n}")
 
 
 def main():
@@ -131,6 +144,9 @@ def main():
     ap.add_argument("--bootstrap", default=os.environ.get("KAFKA_BOOTSTRAP", "localhost:29092"))
     ap.add_argument("--restaurants", default=os.path.join(HERE, "restaurants.json"))
     ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--speed", type=float, default=1.0, help="vitesse de l'horloge des evenements (1 = temps reel)")
+    ap.add_argument("--max", type=int, default=0, help="arret apres N evenements (0 = illimite)")
+    ap.add_argument("--dry-run", action="store_true", help="affiche les evenements sans les envoyer a Kafka")
     args = ap.parse_args()
     sim = Simulator(load_restaurants(args.restaurants), args.seed)
     run_file(args, sim) if args.mode == "file" else run_kafka(args, sim)
