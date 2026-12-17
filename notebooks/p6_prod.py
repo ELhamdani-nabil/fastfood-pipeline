@@ -16,6 +16,8 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--only", default="all", choices=["all", "silver", "gold", "sliding", "session"])
 ap.add_argument("--offsets", default="latest", choices=["earliest", "latest"], help="utilise seulement au 1er demarrage")
 ap.add_argument("--topic", default="orders")
+ap.add_argument("--max-offsets", type=int, default=0,
+                help="limite de messages par micro-batch (0 = illimite) ; utile pour rattraper un gros retard")
 ap.add_argument("--watermark", default="10 minutes")
 ap.add_argument("--dedup", default="within", choices=["within", "classic"])
 ap.add_argument("--trigger", default="30 seconds")
@@ -41,13 +43,15 @@ def want(name):
 
 def source():
     """Flux Kafka -> colonnes typees -> watermark + dedoublonnage."""
-    raw = (spark.readStream.format("kafka")
-           .option("kafka.bootstrap.servers", "kafka:9092")
-           .option("subscribe", args.topic)
-           .option("startingOffsets", args.offsets)     # 1er demarrage uniquement
-           .option("failOnDataLoss", "false")
-           .option("groupIdPrefix", "fastfood-p6")
-           .load())
+    reader = (spark.readStream.format("kafka")
+              .option("kafka.bootstrap.servers", "kafka:9092")
+              .option("subscribe", args.topic)
+              .option("startingOffsets", args.offsets)     # 1er demarrage uniquement
+              .option("failOnDataLoss", "true")
+              .option("groupIdPrefix", "fastfood-p6"))
+    if args.max_offsets:
+        reader = reader.option("maxOffsetsPerTrigger", args.max_offsets)
+    raw = reader.load()
     return dedup(parse_orders(raw), args.watermark, args.dedup)
 
 
